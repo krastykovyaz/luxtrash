@@ -549,6 +549,43 @@
   // The collection calendar is a fixed list of dates. When what's left of it is
   // about a month or less (or it has run out), say so on Home and Roster — after
   // its last date there are no tasks or reminders, which is easy to miss.
+  // First and last collection date the schedule covers, as ISO keys ("" if none).
+  function scheduleBounds() {
+    var first = "", last = "";
+    Object.keys(SCHEDULE || {}).forEach(function (mk) {
+      Object.keys(SCHEDULE[mk]).forEach(function (d) {
+        if (!SCHEDULE[mk][d]) return;
+        var k = mk + "-" + String(d).padStart(2, "0");
+        if (!first || k < first) first = k;
+        if (k > last) last = k;
+      });
+    });
+    return { first: first, last: last };
+  }
+  // "Collections verified against vdl.lu · covers 1 September 2026 – 31 March 2027",
+  // with the dates taken from the schedule and written the way each language writes dates.
+  function renderFooterRange() {
+    var el = document.getElementById("footerRange");
+    var b = scheduleBounds();
+    if (!el) return;
+    if (!b.first) { el.textContent = ""; return; }
+    // The covered period: the 1st of the first month to the last day of the last month.
+    var lastMonth = b.last.split("-");
+    b = { first: b.first.slice(0, 7) + "-01", last: b.last.slice(0, 7) + "-" + String(new Date(Number(lastMonth[0]), Number(lastMonth[1]), 0).getDate()).padStart(2, "0") };
+    var locale = currentLang, formatter = null;
+    try {
+      formatter = new Intl.DateTimeFormat(locale, { day: "numeric", month: "long", year: "numeric" });
+      // A browser that doesn't know the language silently answers in English — then use the app's own month names.
+      if (formatter.resolvedOptions().locale.toLowerCase().indexOf(locale) !== 0) formatter = null;
+    } catch (e) { formatter = null; }
+    var show = function (iso) {
+      var d = new Date(iso + "T00:00:00");
+      if (formatter) return formatter.format(d);
+      return d.getDate() + (locale === "lb" ? ". " : " ") + tr("months")[d.getMonth()] + " " + d.getFullYear();
+    };
+    el.textContent = fmt("footerText", { from: show(b.first), to: show(b.last) });
+  }
+
   function renderScheduleNote() {
     var last = "";
     Object.keys(SCHEDULE || {}).forEach(function (mk) {
@@ -621,6 +658,7 @@
     loadAchievements();
     loadReactions();
     renderScheduleNote();
+    renderFooterRange();
   }
 
   function renderBadges(container, codes) {
@@ -1166,9 +1204,14 @@
   }
 
   // ---- calendar ----
-  var MONTHS = [
-    { y: 2026, m: 8 }, { y: 2026, m: 9 }, { y: 2026, m: 10 }, { y: 2026, m: 11 }
-  ];
+  // Every month the schedule has dates for, in order — so adding a quarter to
+  // the schedule needs no change here.
+  function calendarMonths() {
+    return Object.keys(SCHEDULE || {}).sort().map(function (k) {
+      var p = k.split("-");
+      return { y: Number(p[0]), m: Number(p[1]) - 1 };
+    });
+  }
   // date_key -> {codes, out_by, out_at, back_by, back_at, hasOutPhoto,
   // hasBackPhoto} for every task ever started, so the full calendar can
   // show who actually marked a collection out/back — not just whose
@@ -1191,7 +1234,7 @@
   function renderCalendar() {
     var container = document.getElementById("calendarMonths");
     container.innerHTML = "";
-    MONTHS.forEach(function (mo) {
+    calendarMonths().forEach(function (mo) {
       var details = document.createElement("details");
       details.className = "month";
       var isCurrent = today.getFullYear() === mo.y && today.getMonth() === mo.m;

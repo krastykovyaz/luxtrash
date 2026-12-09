@@ -326,6 +326,7 @@
   .cal-cell .dots .dot { width: 7px; height: 7px; }
   .cal-cell .hday { font-size: 8px; color: var(--wrong); font-weight: 700; }
   .skip-btn { align-self: flex-start; background: none; border: none; padding: 2px 0; color: var(--ink-faint); font-family: 'Work Sans', sans-serif; font-size: 12.5px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+  .schedule-note:empty { display: none !important; } /* the tab switcher re-shows [data-view] elements, so an empty note must hide itself */
   .schedule-note { padding: 10px 13px; border-radius: 10px; border: 1px solid var(--accent); background: var(--accent-soft); color: var(--ink); font-size: 13px; line-height: 1.45; }
   .skip-btn:hover { color: var(--ink-soft); }
   .skip-notice { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 9px 12px; border-radius: 10px; background: rgba(0,0,0,0.22); border: 1px dashed var(--line); font-size: 13px; line-height: 1.4; color: var(--ink-soft); }
@@ -1206,7 +1207,7 @@
   </section>
 
   <div class="schedule-note" id="scheduleNoteRoster" data-view="roster" hidden></div>
-  <footer data-i18n="footerText" data-view="roster"></footer>
+  <footer id="footerRange" data-view="roster"></footer>
 </div>
 
 <div id="landingPage" hidden>
