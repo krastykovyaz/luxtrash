@@ -326,6 +326,14 @@
   .cal-cell .dots .dot { width: 7px; height: 7px; }
   .cal-cell .hday { font-size: 8px; color: var(--wrong); font-weight: 700; }
   .skip-btn { align-self: flex-start; background: none; border: none; padding: 2px 0; color: var(--ink-faint); font-family: 'Work Sans', sans-serif; font-size: 12.5px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+  .location-block { display: flex; flex-direction: column; gap: 8px; }
+  .location-current { font-size: 15px; font-weight: 600; }
+  .location-current:empty, .location-matches:empty { display: none; }
+  #locationInput { flex: 1; min-width: 0; font-size: 16px; }
+  .location-matches { display: flex; flex-direction: column; gap: 6px; }
+  .location-match { text-align: left; font: inherit; font-size: 14px; color: var(--ink); background: var(--surface-2); border: 2px solid var(--line); border-radius: 8px; padding: 9px 12px; cursor: pointer; }
+  .location-match:hover { border-color: var(--accent); }
+  button.schedule-note { text-align: left; font-family: inherit; cursor: pointer; width: 100%; }
   .schedule-note:empty { display: none !important; } /* the tab switcher re-shows [data-view] elements, so an empty note must hide itself */
   .schedule-note { padding: 10px 13px; border-radius: 10px; border: 1px solid var(--accent); background: var(--accent-soft); color: var(--ink); font-size: 13px; line-height: 1.45; }
   .skip-btn:hover { color: var(--ink-soft); }
@@ -842,6 +850,7 @@
 
   <section data-view="home" id="homeDashboard">
     <div class="schedule-note" id="scheduleNoteHome" hidden></div>
+    <button class="schedule-note" id="locationPrompt" type="button" data-i18n="locMissing" hidden></button>
     <div class="poster hero-card" id="homeHero">
       <div class="skip-notice" id="skipNotice" hidden>
       <span id="skipNoticeText"></span>
@@ -1157,6 +1166,23 @@
           <div class="push-hint" data-i18n="pushChatHint"></div>
         </div>
         <button class="toggle-switch" id="pushChatToggleBtn" type="button" role="switch" aria-checked="false" disabled><span class="toggle-knob"></span></button>
+      </div>
+    </div>
+  </section>
+
+  <section data-view="you">
+    <!-- Only for houses built in the app (app.js shows it). The wrapper is what gets hidden: the tab switcher owns the section's own hidden flag. -->
+    <div class="location-block" id="locationBlock" hidden>
+      <div class="eyebrow" data-i18n="locLabel"></div>
+      <div class="poster houses-card" id="locationCard">
+        <div class="location-current" id="locationCurrent"></div>
+        <div class="claim-status" data-i18n="locHint"></div>
+        <div class="claim-row">
+          <input type="text" id="locationInput" class="claim-select" maxlength="2000" autocomplete="street-address" data-i18n-placeholder="locPlaceholder">
+          <button class="stamp-btn" id="locationFind" type="button" data-i18n="locFind"></button>
+        </div>
+        <div class="location-matches" id="locationMatches"></div>
+        <div class="claim-status" id="locationStatus"></div>
       </div>
     </div>
   </section>

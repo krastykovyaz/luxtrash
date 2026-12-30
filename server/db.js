@@ -226,6 +226,18 @@ function ensureSchema(db, opts) {
     )
   `);
 
+  // The address a house's schedule is filled from (see places.js). One row.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS location (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      commune TEXT NOT NULL,
+      localite TEXT NOT NULL,
+      street TEXT NOT NULL,
+      split INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    )
+  `);
+
   require("./auth").ensureTables(db);
 }
 

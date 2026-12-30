@@ -21,6 +21,9 @@ const houses = require("./houses");
 const { checkPhoto } = require("./gemini");
 const { sendDailyReminders, sendOutFollowUp, sendWeekAheadNotices, sendCheckResult, sendConfirmationEmail, sendLoginCodeEmail } = require("./mailer");
 const auth = require("./auth");
+const places = require("./places");
+const citysync = require("./citysync");
+citysync.restore();
 const secret = require("./secret");
 const push = require("./push");
 const chat = require("./chat");
@@ -370,6 +373,45 @@ app.get("/api/schedule", (req, res) => {
   });
   res.json(nested);
 });
+
+// --- Where the house is: its collection dates come from that address. Only for
+// houses built in the app; the original house has its own checked calendar. ---
+app.get("/api/location", (req, res) => {
+  const editable = req.house.slug !== DEFAULT_SLUG;
+  res.json({ editable, location: editable ? places.getLocation(req.house.db) : null });
+});
+
+app.get("/api/location/search", writeLimiter, wrapAsync(async (req, res) => {
+  if (req.house.slug === DEFAULT_SLUG) return res.status(403).json({ error: "This house already has its calendar." });
+  try {
+    await places.refresh();
+  } catch (err) {
+    console.error("Calendar download failed:", err.message);
+    return res.status(503).json({ error: "The calendar source isn't answering — try again later." });
+  }
+  const q = typeof req.query.q === "string" ? req.query.q.slice(0, 2000) : "";
+  res.json({ matches: places.search(await places.expandMapLink(q)) });
+}));
+
+app.put("/api/location", writeLimiter, wrapAsync(async (req, res) => {
+  if (req.house.slug === DEFAULT_SLUG) return res.status(403).json({ error: "This house already has its calendar." });
+  const body = req.body || {};
+  const place = {};
+  for (const k of ["commune", "localite", "street"]) {
+    if (typeof body[k] !== "string" || !body[k] || body[k].length > 120) return res.status(400).json({ error: "Pick a street from the list." });
+    place[k] = body[k];
+  }
+  try {
+    await places.refresh();
+  } catch (err) {
+    return res.status(503).json({ error: "The calendar source isn't answering — try again later." });
+  }
+  const today = new Date();
+  const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  // A new address replaces today's and later dates of the old one.
+  if (!places.applySchedule(req.house.db, place, todayKey)) return res.status(404).json({ error: "No collection dates for that street." });
+  res.json({ location: places.getLocation(req.house.db) });
+}));
 
 // --- Roster (housemates) ---
 app.get("/api/roster", (req, res) => {
@@ -1123,6 +1165,39 @@ app.use((err, req, res, next) => {
 // Only nginx talks to this process, so it listens on this machine alone —
 // reachable from outside it would bypass HTTPS and, by faking the forwarded
 // address, every rate limit. A container sets HOST=0.0.0.0.
+// Houses with an address get the newly published dates every night. The file
+// only covers three months ahead, so this is what keeps their calendar going.
+async function refreshHouseCalendars() {
+  try {
+    const withAddress = houses.listHouses().map((h) => getDb(h.slug)).filter((db) => places.getLocation(db));
+    if (!withAddress.length) return;
+    await places.refresh();
+    let updated = 0;
+    withAddress.forEach((db) => { if (places.applySchedule(db, places.getLocation(db))) updated++; });
+    console.log(`Calendar refresh: ${updated} of ${withAddress.length} house(s) with an address updated.`);
+  } catch (err) {
+    console.error("Calendar refresh threw:", err.message);
+  }
+}
+// The original house's dates are checked against the city's site.
+async function refreshCityCalendar() {
+  try {
+    const changed = await citysync.sync();
+    console.log(changed.length
+      ? `City calendar: ${changed.length} date(s) changed, first ones: ${changed.slice(0, 10).join("; ")}`
+      : "City calendar: no changes.");
+  } catch (err) {
+    console.error("City calendar check threw:", err.message);
+  }
+}
+function refreshCalendars() {
+  refreshCityCalendar();
+  refreshHouseCalendars();
+}
+cron.schedule("15 4 * * *", refreshCalendars);
+// And shortly after a start. Tests switch this off so they never call out.
+if (!process.env.BIN_DUTY_NO_STARTUP_REFRESH) setTimeout(refreshCalendars, 30 * 1000).unref();
+
 const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || "127.0.0.1";
 app.listen(PORT, HOST, () => {

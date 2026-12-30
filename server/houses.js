@@ -153,4 +153,9 @@ function ensureOriginalHouse(name) {
   return getHouse(slug);
 }
 
-module.exports = { getHouse, createHouse, ensureOriginalHouse, isOwner, deleteHouse };
+// Every house built in the app (not the original).
+function listHouses() {
+  return db.prepare("SELECT slug FROM houses WHERE is_original = 0").all();
+}
+
+module.exports = { listHouses, getHouse, createHouse, ensureOriginalHouse, isOwner, deleteHouse };

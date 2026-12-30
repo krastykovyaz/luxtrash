@@ -72,7 +72,7 @@ const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6]);
 
 before(async () => {
   server = spawn(process.execPath, ["-r", path.join(__dirname, "mail-stub.js"), path.join(__dirname, "..", "index.js")], {
-    env: { ...process.env, PORT: String(PORT), BIN_DUTY_DATA_DIR: DATA, MAIL_SINK_FILE: MAIL, PUBLIC_URL: "https://bins.example",
+    env: { ...process.env, BIN_DUTY_NO_STARTUP_REFRESH: "1", PORT: String(PORT), BIN_DUTY_DATA_DIR: DATA, MAIL_SINK_FILE: MAIL, PUBLIC_URL: "https://bins.example",
       SMTP_HOST: "", GEMINI_API_KEY: "", VAPID_PUBLIC_KEY: "", VAPID_PRIVATE_KEY: "" },
     stdio: ["ignore", "pipe", "pipe"]
   });

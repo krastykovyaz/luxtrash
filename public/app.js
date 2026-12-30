@@ -564,14 +564,77 @@
   }
   // "Collections verified against vdl.lu · covers 1 September 2026 – 31 March 2027",
   // with the dates taken from the schedule and written the way each language writes dates.
+  // ---- the house's address: its collection dates are filled from it (server/places.js). ----
+  var LOCATION = { editable: false, location: null };
+  var locationInput = document.getElementById("locationInput");
+  var locationFind = document.getElementById("locationFind");
+  var locationMatches = document.getElementById("locationMatches");
+  var locationStatus = document.getElementById("locationStatus");
+  function placeName(p) {
+    var town = p.localite === p.commune ? p.commune : p.localite + " (" + p.commune + ")";
+    return p.street === "Toutes les rues" ? town : p.street + ", " + town;
+  }
+  function renderLocation() {
+    var block = document.getElementById("locationBlock");
+    block.hidden = !LOCATION.editable;
+    var loc = LOCATION.location;
+    document.getElementById("locationCurrent").textContent = loc ? placeName(loc) : "";
+    if (loc && loc.split && !locationStatus.textContent) locationStatus.textContent = tr("locSplit");
+    document.getElementById("locationPrompt").hidden = !(LOCATION.editable && !loc && !scheduleBounds().first);
+  }
+  function loadLocation() {
+    return apiFetch(api("/api/location"))
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { if (d) { LOCATION = d; renderLocation(); renderFooterRange(); } })
+      .catch(function () {});
+  }
+  function chooseLocation(p) {
+    locationStatus.textContent = tr("locLoading");
+    apiFetch(api("/api/location"), { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(p) })
+      .then(function (r) { if (!r.ok) throw new Error("failed"); return r.json(); })
+      .then(function () { location.reload(); }) // everything on screen depends on the dates
+      .catch(function () { locationStatus.textContent = tr("locFailed"); });
+  }
+  function findLocation() {
+    var q = locationInput.value.trim();
+    if (!q) return;
+    locationFind.disabled = true;
+    locationMatches.textContent = "";
+    locationStatus.textContent = tr("locLoading");
+    apiFetch(api("/api/location/search?q=" + encodeURIComponent(q)))
+      .then(function (r) { if (!r.ok) throw new Error("failed"); return r.json(); })
+      .then(function (d) {
+        locationStatus.textContent = d.matches.length ? tr("locPick") : tr("locNone");
+        d.matches.forEach(function (p) {
+          var b = document.createElement("button");
+          b.type = "button";
+          b.className = "location-match";
+          b.textContent = placeName(p);
+          b.addEventListener("click", function () { chooseLocation(p); });
+          locationMatches.appendChild(b);
+        });
+      })
+      .catch(function () { locationStatus.textContent = tr("locFailed"); })
+      .finally(function () { locationFind.disabled = false; });
+  }
+  locationFind.addEventListener("click", findLocation);
+  locationInput.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); findLocation(); } });
+  document.getElementById("locationPrompt").addEventListener("click", function () {
+    showView("you");
+    locationInput.scrollIntoView({ block: "center" });
+  });
+
   function renderFooterRange() {
     var el = document.getElementById("footerRange");
     var b = scheduleBounds();
     if (!el) return;
     if (!b.first) { el.textContent = ""; return; }
-    // The covered period: the 1st of the first month to the last day of the last month.
-    var lastMonth = b.last.split("-");
-    b = { first: b.first.slice(0, 7) + "-01", last: b.last.slice(0, 7) + "-" + String(new Date(Number(lastMonth[0]), Number(lastMonth[1]), 0).getDate()).padStart(2, "0") };
+    // The hand-checked calendar covers whole months: the 1st of the first to the last day of the last.
+    // An address's dates come from a rolling file, so show exactly the first and last date there are.
+    if (!LOCATION.location) {
+      var lastMonth = b.last.split("-");
+      b = { first: b.first.slice(0, 7) + "-01", last: b.last.slice(0, 7) + "-" + String(new Date(Number(lastMonth[0]), Number(lastMonth[1]), 0).getDate()).padStart(2, "0") };
+    }
     var locale = currentLang, formatter = null;
     try {
       formatter = new Intl.DateTimeFormat(locale, { day: "numeric", month: "long", year: "numeric" });
@@ -583,7 +646,8 @@
       if (formatter) return formatter.format(d);
       return d.getDate() + (locale === "lb" ? ". " : " ") + tr("months")[d.getMonth()] + " " + d.getFullYear();
     };
-    el.textContent = fmt("footerText", { from: show(b.first), to: show(b.last) });
+    // A house with an address gets its dates from the national open-data file, not the hand-checked calendar.
+    el.textContent = fmt(LOCATION.location ? "locFooter" : "footerText", { from: show(b.first), to: show(b.last) });
   }
 
   function renderScheduleNote() {
@@ -659,6 +723,7 @@
     loadReactions();
     renderScheduleNote();
     renderFooterRange();
+    renderLocation();
   }
 
   function renderBadges(container, codes) {
@@ -3914,6 +3979,7 @@
         if (scheduleLoadFailed) rosterMsg.textContent = "Couldn't load the collection calendar from the server.";
         applyLang();
         loadRosterFull();
+        loadLocation();
       })
       .catch(function () {
         ROSTER = ["Housemate"];
