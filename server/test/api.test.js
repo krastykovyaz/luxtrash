@@ -313,3 +313,27 @@ test("only a real scan result can be emailed", async () => {
   const sig = secret.sign("scan|V|Jar|Glass.");
   assert.equal((await call("POST", `/api/check/email${qo()}`, { json: { ...body, sig } })).status, 200);
 });
+
+test("search engines: the start page is indexable, a house page never is", async () => {
+  const home = await call("GET", "/");
+  assert.equal(home.headers.get("x-robots-tag"), null);
+  assert.match(home.text, /<link rel="canonical" href="https:\/\/bins\.example\/">/);
+  assert.match(home.text, /<meta name="description" content="[^"{]+">/);
+  assert.match(home.text, /favicon-96\.png/);
+  assert.doesNotMatch(home.text, /noindex|\{\{/);
+  for (const url of [`/?h=${original}`, `/?h=${custom.slug}&lang=fr`, "/?h=nope", "/?h="]) {
+    const page = await call("GET", url);
+    assert.equal(page.headers.get("x-robots-tag"), "noindex, nofollow", url);
+    assert.match(page.text, /<meta name="robots" content="noindex, nofollow">/);
+    assert.doesNotMatch(page.text, /rel="canonical"/);
+  }
+  const robots = (await call("GET", "/robots.txt")).text;
+  assert.match(robots, /Sitemap: https:\/\/bins\.example\/sitemap\.xml/);
+  assert.doesNotMatch(robots, /Disallow: \/\s*$/m);
+  const map = (await call("GET", "/sitemap.xml")).text;
+  assert.match(map, /<loc>https:\/\/bins\.example\/<\/loc>/);
+  assert.doesNotMatch(map, /\?h=/);
+  const raw = await fetch(`${BASE}/index.html?h=x`, { redirect: "manual" });
+  assert.equal(raw.status, 301);
+  assert.equal(raw.headers.get("location"), "/?h=x");
+});

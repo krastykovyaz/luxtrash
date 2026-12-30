@@ -1117,6 +1117,25 @@ function escapeHtmlAttr(s) {
 // carries the sharer's language (see houseLink() in app.js, which appends
 // it), falling back to the house's own stored language for an older link
 // that predates this, then English.
+// Only the public start page belongs in search results. A house's address (?h=…)
+// works like its key, so house pages say "don't index" — in the page and in a
+// header. (They stay crawlable on purpose: a crawler has to read that.)
+function searchTags(req) {
+  if (req.query.h !== undefined) return '<meta name="robots" content="noindex, nofollow">';
+  const home = `${publicOrigin(req)}/`;
+  const site = JSON.stringify({ "@context": "https://schema.org", "@type": "WebSite", name: "Bin Duty", url: home }).replace(/</g, "\\u003c");
+  return `<link rel="canonical" href="${escapeHtmlAttr(home)}">\n<script type="application/ld+json">${site}</script>`;
+}
+
+app.get("/robots.txt", (req, res) => {
+  res.type("text/plain").send(`User-agent: *\nDisallow: /api/\n\nSitemap: ${publicOrigin(req)}/sitemap.xml\n`);
+});
+app.get("/sitemap.xml", (req, res) => {
+  res.type("application/xml").send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>${escapeHtmlAttr(publicOrigin(req))}/</loc></url>\n</urlset>\n`);
+});
+// The file on disk is a template; its address is the start page's.
+app.get("/index.html", (req, res) => res.redirect(301, "/" + req.originalUrl.slice("/index.html".length)));
+
 app.get("/", (req, res) => {
   const slug = typeof req.query.h === "string" ? req.query.h.trim().toLowerCase() : "";
   const house = slug ? houses.getHouse(slug) : null;
@@ -1136,6 +1155,8 @@ app.get("/", (req, res) => {
     .replace(/\{\{OG_DESCRIPTION\}\}/g, escapeHtmlAttr(description))
     .replace(/\{\{OG_URL\}\}/g, escapeHtmlAttr(url))
     .replace(/\{\{OG_IMAGE\}\}/g, escapeHtmlAttr(image));
+  html = html.replace("{{SEARCH_TAGS}}", () => searchTags(req));
+  if (req.query.h !== undefined) res.set("X-Robots-Tag", "noindex, nofollow");
   res.type("html").send(html);
 });
 
