@@ -223,6 +223,10 @@
     font-family: 'Work Sans', sans-serif; font-size: 17px; font-weight: 700; line-height: 1;
     cursor: pointer; display: flex; align-items: center; justify-content: center;
   }
+  /* Both signs are drawn, not typed: same length, weight and centre. */
+  .qty-btn { display: flex; align-items: center; justify-content: center; padding: 0; }
+  .qty-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.25; stroke-linecap: round; }
+  .qty-input::placeholder { color: var(--ink-faint); font-weight: 500; }
   .qty-btn:first-child { border-right: 1px solid var(--line); }
   .qty-btn:last-child { border-left: 1px solid var(--line); }
   .qty-btn:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
@@ -810,8 +814,8 @@
   #donateCard .claim-row { flex-wrap: nowrap; gap: 6px; max-width: 420px; }
   #donateCard .select-trigger { flex: 1 1 0; min-width: 0; height: 40px; padding-block: 0; padding-inline: 8px; }
   #donateCard .qty-stepper { flex: none; height: 40px; }
-  #donateCard .qty-btn { width: 26px; }
-  #donateCard .qty-input { flex: none; width: 54px; padding: 0 2px; font-size: 12px; }
+  #donateCard .qty-btn { width: 36px; }
+  #donateCard .qty-input { flex: none; width: 62px; padding: 0 2px; font-size: 13px; text-align: center; }
   #donateCard #donateBtn { flex: none; height: 40px; padding: 0 12px; border-radius: 6px; }
   @media (max-width: 349px) {
     #donateCard .claim-row { flex-wrap: wrap; gap: 8px; }
@@ -1076,9 +1080,9 @@
       <div class="claim-row">
         <select class="claim-select" id="donateToSelect"></select>
         <div class="qty-stepper">
-          <button class="qty-btn" id="donateAmountMinus" type="button" aria-label="&#8722;">&#8722;</button>
+          <button class="qty-btn" id="donateAmountMinus" type="button" aria-label="&#8722;"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg></button>
           <input type="number" class="qty-input" id="donateAmountInput" min="1" max="1000" step="1" inputmode="numeric" data-i18n-placeholder="donateAmountPlaceholder">
-          <button class="qty-btn" id="donateAmountPlus" type="button" aria-label="+">+</button>
+          <button class="qty-btn" id="donateAmountPlus" type="button" aria-label="+"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M8 3v10"/></svg></button>
         </div>
         <button class="stamp-btn" id="donateBtn" type="button" data-i18n="donateBtn"></button>
       </div>
