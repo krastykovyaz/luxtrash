@@ -29,10 +29,32 @@ function parse(ics) {
   return days;
 }
 
-async function fetchFeed(year) {
-  const res = await fetch(`${BASE}/${ZONE}/all/ical.ics?year=${year}`, { headers: { "user-agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(30000) });
+async function request(suffix, testFile) {
+  // Tests read saved files instead of calling the city's site.
+  if (process.env.BIN_DUTY_CITY_DIR) return fs.readFileSync(path.join(process.env.BIN_DUTY_CITY_DIR, testFile), "utf8");
+  const res = await fetch(BASE + suffix, { headers: { "user-agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(20000) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.text();
+}
+
+const fetchFeed = (year, zone = ZONE) => request(`/${zone}/all/ical.ics?year=${year}`, `${zone}-${year}.ics`);
+
+// Every street in the city's own picker: [{ zone: 22, street: "Avenue des Archiducs 1-23, 2-26" }, …]
+async function fetchStreets() {
+  const page = await request("", "streets.html");
+  const select = (/<select[^>]*>[\s\S]*?<\/select>/.exec(page) || [""])[0];
+  const text = (s) => s.replace(/<[^>]+>/g, "").replace(/&#0?39;|&rsquo;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&nbsp;/g, " ")
+    .replace(/&#(\d+);/g, (m, n) => String.fromCodePoint(Number(n))).replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+  return [...select.matchAll(/<option[^>]*value="(\d+)"[^>]*>([\s\S]*?)<\/option>/g)].map((m) => ({ zone: Number(m[1]), street: text(m[2]) })).filter((s) => s.street);
+}
+
+// One street's dates from `from` on: this year's, and next year's once published.
+async function datesFor(zone, now = new Date()) {
+  const year = now.getFullYear();
+  const days = parse(await fetchFeed(year, zone));
+  if (Object.keys(days).length < 50) throw new Error(`zone ${zone}: only ${Object.keys(days).length} collection days`);
+  try { Object.assign(days, parse(await fetchFeed(year + 1, zone))); } catch (e) { /* not published yet */ }
+  return days;
 }
 
 // Puts one fetched range into the live schedule; returns the dates that changed.
@@ -91,4 +113,4 @@ async function sync({ now = new Date(), getFeed = fetchFeed } = {}) {
   return changed;
 }
 
-module.exports = { parse, sync, restore };
+module.exports = { parse, sync, restore, fetchStreets, datesFor };

@@ -72,6 +72,11 @@ function weekKeyOf(d) {
   return `${m.getFullYear()}-${pad(m.getMonth() + 1)}-${pad(m.getDate())}`;
 }
 
+// Weeks since the rotation's first Monday.
+function weekIndex(date) {
+  return Math.round((mondayOf(date) - mondayOf(ANCHOR_MONDAY)) / (7 * 86400000));
+}
+
 function personForWeek(date, roster) {
   if (!roster || !roster.length) return null;
   const mon = mondayOf(date);
@@ -81,7 +86,7 @@ function personForWeek(date, roster) {
   return roster[idx];
 }
 
-module.exports = {
+module.exports = { weekIndex,
   SCHEDULE, ANCHOR_MONDAY, codesFor, mondayOf, weekKeyOf, personForWeek, monthKey,
   flattenSchedule, codesForFlat, DEFAULT_FLAT_SCHEDULE
 };

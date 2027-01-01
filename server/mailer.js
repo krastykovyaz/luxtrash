@@ -59,8 +59,9 @@ function getTransporter() {
 // in-app task card), not a fixed weekly digest. Returns null when the given
 // date has no real collection (weekend gap or public holiday), so the
 // caller knows to send nothing that day.
-function buildTomorrowMessage(lang, roster, tomorrow) {
-  const codes = codesFor(tomorrow);
+// codesOf(date) -> what that house has collected on a date.
+function buildTomorrowMessage(lang, roster, tomorrow, codesOf = codesFor) {
+  const codes = codesOf(tomorrow);
   if (!codes || codes === "HOLIDAY") return null;
   const label = codes.split("").map((c) => binLabel(lang, c)).filter(Boolean).join(" + ");
   const person = personForWeek(tomorrow, roster);
@@ -137,13 +138,13 @@ async function sendLoginCodeEmail(email, lang, name, code) {
 // Sends tomorrow's reminder to every CONFIRMED account, each in their own
 // preferred language — but only on days that actually have a collection
 // tomorrow. Returns { sent, skipped, errors, dueTomorrow } for logging.
-async function sendDailyReminders(db, roster, houseSlug) {
+async function sendDailyReminders(db, roster, houseSlug, codesOf = codesFor) {
   const transport = getTransporter();
   const accounts = db.prepare("SELECT email, name, language FROM accounts WHERE confirmed = 1").all();
 
   const today = new Date();
   const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
-  const dueTomorrow = !!(codesFor(tomorrow) && codesFor(tomorrow) !== "HOLIDAY");
+  const dueTomorrow = !!(codesOf(tomorrow) && codesOf(tomorrow) !== "HOLIDAY");
 
   if (!dueTomorrow) return { sent: 0, skipped: accounts.length, errors: [], dueTomorrow: false };
   if (!transport) return { sent: 0, skipped: accounts.length, errors: [], dueTomorrow: true };
@@ -154,7 +155,7 @@ async function sendDailyReminders(db, roster, houseSlug) {
 
   for (const account of accounts) {
     try {
-      const msg = buildTomorrowMessage(account.language, roster, tomorrow);
+      const msg = buildTomorrowMessage(account.language, roster, tomorrow, codesOf);
       await transport.sendMail({
         from: fromHeader(),
         to: account.email,

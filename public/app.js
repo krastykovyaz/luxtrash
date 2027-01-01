@@ -298,6 +298,7 @@
     return Math.round((mon - anchorMon) / (7 * 86400000));
   }
   function personForWeek(date) {
+    if (!ROSTER.length) return { name: "", idx: 0 }; // a new house nobody has been added to yet
     var diffWeeks = weeksSinceAnchor(date);
     var idx = ((diffWeeks % ROSTER.length) + ROSTER.length) % ROSTER.length;
     return { name: ROSTER[idx], idx: idx };
@@ -453,23 +454,24 @@
   document.querySelectorAll("select.claim-select, select.lang-select").forEach(enhanceSelect);
 
   // ---- language switcher ----
+  function setupLangSelect(select, onChange) {
+    window.LANGS.forEach(function (l) {
+      var opt = document.createElement("option");
+      opt.value = l.code;
+      opt.textContent = l.name;
+      select.appendChild(opt);
+    });
+    select.value = currentLang;
+    syncSelectTrigger(select);
+    select.addEventListener("change", function () {
+      currentLang = select.value;
+      try { localStorage.setItem("binDutyLang", currentLang); } catch (e) {}
+      onChange();
+    });
+  }
   var langSelect = document.getElementById("langSelect");
-  var langSelectBuilt = false;
+  setupLangSelect(langSelect, function () { applyLang(); });
   function renderLangRow() {
-    if (!langSelectBuilt) {
-      window.LANGS.forEach(function (l) {
-        var opt = document.createElement("option");
-        opt.value = l.code;
-        opt.textContent = l.name;
-        langSelect.appendChild(opt);
-      });
-      langSelect.addEventListener("change", function () {
-        currentLang = langSelect.value;
-        try { localStorage.setItem("binDutyLang", currentLang); } catch (e) {}
-        applyLang();
-      });
-      langSelectBuilt = true;
-    }
     langSelect.value = currentLang;
     syncSelectTrigger(langSelect);
   }
@@ -571,7 +573,7 @@
   var locationMatches = document.getElementById("locationMatches");
   var locationStatus = document.getElementById("locationStatus");
   function placeName(p) {
-    var town = p.localite === p.commune ? p.commune : p.localite + " (" + p.commune + ")";
+    var town = !p.localite || p.localite === p.commune ? p.commune : p.localite + " (" + p.commune + ")";
     return p.street === "Toutes les rues" ? town : p.street + ", " + town;
   }
   function renderLocation() {
@@ -580,7 +582,13 @@
     var loc = LOCATION.location;
     document.getElementById("locationCurrent").textContent = loc ? placeName(loc) : "";
     if (loc && loc.split && !locationStatus.textContent) locationStatus.textContent = tr("locSplit");
-    document.getElementById("locationPrompt").hidden = !(LOCATION.editable && !loc && !scheduleBounds().first);
+    if (loc && !locationStatus.textContent) {
+      // Some towns publish dates for a few of their bins only.
+      var codes = {};
+      Object.keys(SCHEDULE || {}).forEach(function (mk) { Object.keys(SCHEDULE[mk]).forEach(function (d) { String(SCHEDULE[mk][d]).split("").forEach(function (c) { if (BIN_COLOR[c]) codes[c] = true; }); }); });
+      if (!codes.M || !codes.P || !codes.V) locationStatus.textContent = fmt("locPartial", { bins: Object.keys(codes).map(binLabel).join(", ") });
+    }
+    renderStart();
   }
   function loadLocation() {
     return apiFetch(api("/api/location"))
@@ -604,7 +612,7 @@
     apiFetch(api("/api/location/search?q=" + encodeURIComponent(q)))
       .then(function (r) { if (!r.ok) throw new Error("failed"); return r.json(); })
       .then(function (d) {
-        locationStatus.textContent = d.matches.length ? tr("locPick") : tr("locNone");
+        locationStatus.textContent = d.notCovered ? fmt("locNotCovered", { town: d.notCovered }) : d.matches.length ? tr("locPick") : tr("locNone");
         d.matches.forEach(function (p) {
           var b = document.createElement("button");
           b.type = "button";
@@ -623,6 +631,92 @@
     showView("you");
     locationInput.scrollIntoView({ block: "center" });
   });
+
+  // ---- first steps: what a new house still needs, and who is holding the phone ----
+  var HOUSE_LOADED = false;
+  var setupCard = document.getElementById("setupCard");
+  var setupSteps = document.getElementById("setupSteps");
+  var whoCard = document.getElementById("whoCard");
+  var whoNames = document.getElementById("whoNames");
+  function stored(key, value) { // remembered per house on this device
+    try {
+      if (value === undefined) return localStorage.getItem(houseKey(key)) === "1";
+      localStorage.setItem(houseKey(key), "1");
+    } catch (e) {}
+    return false;
+  }
+  function renderStart() {
+    if (!HOUSE_LOADED) return;
+    var hasDates = !!scheduleBounds().first;
+    var isBuilder = !!getOwnerTokens()[HOUSE_SLUG];
+    var steps = [
+      { key: "setupAddress", done: hasDates, go: function () { showView("you"); locationInput.scrollIntoView({ block: "center" }); locationInput.focus(); } },
+      { key: "setupPeople", done: ROSTER.length > 1, go: function () { showView("roster"); addNameInput.scrollIntoView({ block: "center" }); addNameInput.focus(); } },
+      { key: "setupInvite", done: stored("binDutyInvited"), go: function (btn) { copyHouseLink(HOUSE_SLUG, btn.querySelector(".setup-text"), "setupInvite"); } }
+    ];
+    var open = !steps[0].done || !steps[1].done || (isBuilder && !steps[2].done);
+    setupCard.hidden = !(LOCATION.editable && open && !stored("binDutySetupHidden"));
+    if (!setupCard.hidden) {
+      setupSteps.textContent = "";
+      steps.forEach(function (step, i) {
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = "setup-step" + (step.done ? " done" : "");
+        var mark = document.createElement("span");
+        mark.className = "setup-mark";
+        mark.textContent = step.done ? "✓" : String(i + 1);
+        var text = document.createElement("span");
+        text.className = "setup-text";
+        text.textContent = tr(step.key);
+        b.appendChild(mark);
+        b.appendChild(text);
+        b.addEventListener("click", function () { step.go(b); });
+        setupSteps.appendChild(b);
+      });
+    }
+    // Nothing to do yet without dates or people, so no "all caught up" card.
+    document.getElementById("homeHero").hidden = !hasDates || !ROSTER.length;
+    document.getElementById("thisWeekCard").hidden = !hasDates;
+    document.getElementById("homeRosterBlock").hidden = !ROSTER.length;
+    document.getElementById("locationPrompt").hidden = !(LOCATION.editable && !hasDates && setupCard.hidden);
+
+    whoCard.hidden = !(ROSTER.length && !(ME && ROSTER.includes(ME)) && !stored("binDutyJustLooking"));
+    if (whoCard.hidden) return;
+    whoNames.textContent = "";
+    ROSTER.forEach(function (name) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "who-name";
+      b.textContent = name;
+      b.addEventListener("click", function () {
+        pickMe(name);
+        if (ME !== name) showView("you"); // a protected name: the emailed code is entered there
+        renderStart();
+      });
+      whoNames.appendChild(b);
+    });
+  }
+  document.getElementById("setupHide").addEventListener("click", function () { stored("binDutySetupHidden", true); renderStart(); });
+  document.getElementById("whoSkip").addEventListener("click", function () { stored("binDutyJustLooking", true); renderStart(); });
+
+  // Copies a house's invite link; `label` shows "Copied!" for a moment.
+  function copyHouseLink(slug, label, restoreKey) {
+    var link = houseLink(slug);
+    var mark = function () {
+      if (slug === HOUSE_SLUG) stored("binDutyInvited", true);
+      label.textContent = tr("housesCopied");
+      label.classList.add("copied");
+      setTimeout(function () {
+        label.textContent = tr(restoreKey);
+        label.classList.remove("copied");
+        renderStart();
+      }, 1800);
+    };
+    var byHand = function () { window.prompt(tr("housesCopyManual"), link); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(mark).catch(byHand);
+    else byHand();
+  }
+  document.getElementById("inviteBtn").addEventListener("click", function (e) { copyHouseLink(HOUSE_SLUG, e.currentTarget, "inviteBtn"); });
 
   function renderFooterRange() {
     var el = document.getElementById("footerRange");
@@ -647,7 +741,7 @@
       return d.getDate() + (locale === "lb" ? ". " : " ") + tr("months")[d.getMonth()] + " " + d.getFullYear();
     };
     // A house with an address gets its dates from the national open-data file, not the hand-checked calendar.
-    el.textContent = fmt(LOCATION.location ? "locFooter" : "footerText", { from: show(b.first), to: show(b.last) });
+    el.textContent = fmt(LOCATION.location ? "locFooter" : "footerText", { from: show(b.first), to: show(b.last), source: LOCATION.location && LOCATION.location.zone ? "vdl.lu" : "data.public.lu" });
   }
 
   function renderScheduleNote() {
@@ -723,6 +817,7 @@
     loadReactions();
     renderScheduleNote();
     renderFooterRange();
+    renderStart();
     renderLocation();
   }
 
@@ -779,6 +874,14 @@
   // ---- "This week" on Home: only the days in the next 7 that actually have
   // a collection, one compact row each (the full 7-day strip lives on the
   // Roster tab) ----
+  // "Today" / "Tonight" / "In 3 days", or "Done" once its bins are in (or it was skipped).
+  function setWhen(el, date, days) {
+    var h = TASK_HISTORY[dateKeyOf(date)];
+    var done = !!(h && (h.back_at || h.skipped_at));
+    el.textContent = done ? "✓ " + tr("relDone") : days === 0 ? tr("relToday") : days === 1 ? tr("relTonight") : fmt("relInDays", { n: days });
+    el.classList.toggle("tonight", !done && days === 1);
+  }
+
   function renderThisWeek() {
     var list = document.getElementById("thisWeekList");
     if (!list) return;
@@ -815,9 +918,7 @@
       row.appendChild(badges);
       var rel = document.createElement("span");
       rel.className = "tw-rel";
-      if (i === 0) rel.textContent = tr("relToday");
-      else if (i === 1) { rel.textContent = tr("relTonight"); rel.classList.add("tonight"); }
-      else rel.textContent = fmt("relInDays", { n: i });
+      setWhen(rel, d, i);
       row.appendChild(rel);
       list.appendChild(row);
       shown++;
@@ -899,9 +1000,7 @@
       row.appendChild(badges);
       var rel = document.createElement("span");
       rel.className = "up-rel";
-      if (i === 0) rel.textContent = tr("relToday");
-      else if (i === 1) { rel.textContent = tr("relTonight"); rel.classList.add("tonight"); }
-      else rel.textContent = fmt("relInDays", { n: i });
+      setWhen(rel, d, i);
       row.appendChild(rel);
       list.appendChild(row);
       shown++;
@@ -951,7 +1050,7 @@
       removeBtn.className = "chip-remove";
       removeBtn.setAttribute("aria-label", "Remove " + name);
       removeBtn.textContent = "×";
-      removeBtn.addEventListener("click", (function (nm2) { return function () { removeFromRoster(nm2); }; })(name));
+      removeBtn.addEventListener("click", (function (nm2, rowEl) { return function () { askRemove(nm2, rowEl); }; })(name, row));
       row.appendChild(removeBtn);
       container.appendChild(row);
     }
@@ -982,40 +1081,6 @@
         person.appendChild(occ);
       }
       container.appendChild(person);
-    });
-  }
-
-  function renderRosterStrip(container, withRemove) {
-    if (!container) return;
-    container.innerHTML = "";
-    ROSTER.forEach(function (name, idx) {
-      var chip = document.createElement("span");
-      chip.className = "roster-chip" + (subscribedNames[name] ? " subscribed" : "");
-      var av = document.createElement("span");
-      av.className = "avatar";
-      av.style.background = AVATAR_COLORS[idx % AVATAR_COLORS.length];
-      av.textContent = initials(name);
-      if (subscribedNames[name]) av.title = tr("subscribedBadge");
-      chip.appendChild(av);
-      var nameWrap = document.createElement("span");
-      nameWrap.appendChild(document.createTextNode(name));
-      if (ROSTER_OCCUPATION[name]) {
-        var occ = document.createElement("span");
-        occ.className = "chip-occupation";
-        occ.textContent = " · " + ROSTER_OCCUPATION[name];
-        nameWrap.appendChild(occ);
-      }
-      chip.appendChild(nameWrap);
-      if (withRemove) {
-        var removeBtn = document.createElement("button");
-        removeBtn.type = "button";
-        removeBtn.className = "chip-remove";
-        removeBtn.setAttribute("aria-label", "Remove " + name);
-        removeBtn.textContent = "×";
-        removeBtn.addEventListener("click", function () { removeFromRoster(name); });
-        chip.appendChild(removeBtn);
-      }
-      container.appendChild(chip);
     });
   }
 
@@ -1051,6 +1116,7 @@
     loadRosterFull();
     renderMeSelect();
     renderDonateSelect();
+    renderStart();
   }
 
   function addToRoster() {
@@ -1071,22 +1137,68 @@
         rosterMsg.textContent = "";
         afterRosterChange(roster);
       })
-      .catch(function (e) { rosterMsg.textContent = e.message || "Couldn't add that name."; })
+      .catch(function (e) { rosterMsg.textContent = e.message || tr("tryAgain"); })
       .finally(function () { addNameBtn.disabled = false; });
   }
 
+  // × asks first, in the row itself.
+  function askRemove(name, row) {
+    row.textContent = "";
+    row.classList.add("asking");
+    var q = document.createElement("div");
+    q.className = "remove-ask";
+    q.textContent = fmt("removeAsk", { name: name });
+    var yes = document.createElement("button");
+    yes.type = "button";
+    yes.className = "stamp-btn destroy-btn";
+    yes.textContent = tr("removeYes");
+    yes.addEventListener("click", function () { yes.disabled = true; removeFromRoster(name); });
+    var no = document.createElement("button");
+    no.type = "button";
+    no.className = "stamp-btn ghost";
+    no.textContent = tr("authCancel");
+    no.addEventListener("click", renderDuty);
+    var buttons = document.createElement("div");
+    buttons.className = "remove-buttons";
+    buttons.appendChild(yes);
+    buttons.appendChild(no);
+    row.appendChild(q);
+    row.appendChild(buttons);
+    no.focus({ preventScroll: true });
+    row.scrollIntoView({ block: "nearest" });
+  }
+
+  function offerUndo(name, token) {
+    rosterMsg.textContent = fmt("removedMsg", { name: name }) + " ";
+    if (!token) return;
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "undo-btn";
+    b.textContent = tr("undoBtn");
+    b.addEventListener("click", function () {
+      b.disabled = true;
+      apiFetch(api("/api/roster/undo"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: token }) })
+        .then(function (r) { if (!r.ok) throw new Error("failed"); return r.json(); })
+        .then(function (roster) { rosterMsg.textContent = ""; afterRosterChange(roster); loadSubscribers(); })
+        .catch(function () { rosterMsg.textContent = tr("tryAgain"); });
+    });
+    rosterMsg.appendChild(b);
+  }
+
   function removeFromRoster(name) {
+    var undoToken = "";
     var ownerToken = HOUSE_SLUG ? getOwnerTokens()[HOUSE_SLUG] : null;
     apiFetch(api("/api/roster/" + encodeURIComponent(name)), { method: "DELETE", headers: ownerToken ? { "x-owner-token": ownerToken } : {} })
       .then(function (r) {
         if (!r.ok) return r.json().then(function (e) { throw new Error(e.error || "failed"); });
+        undoToken = r.headers.get("x-undo-token") || "";
         return r.json();
       })
       .then(function (roster) {
-        rosterMsg.textContent = "";
         afterRosterChange(roster);
+        offerUndo(name, undoToken);
       })
-      .catch(function (e) { rosterMsg.textContent = e.message || "Couldn't remove that name."; });
+      .catch(function (e) { renderDuty(); rosterMsg.textContent = e.message || tr("tryAgain"); });
   }
 
   addNameBtn.addEventListener("click", addToRoster);
@@ -1292,6 +1404,8 @@
         TASK_HISTORY = {};
         rows.forEach(function (r) { TASK_HISTORY[r.date_key] = r; });
         renderCalendar();
+        renderThisWeek();
+        renderUpcoming();
       })
       .catch(function () {});
   }
@@ -1648,27 +1762,29 @@
     }
   });
 
-  function fillNameSelect(select, preferredName) {
+  function fillNameSelect(select) {
     var current = select.value;
     select.innerHTML = "";
+    var known = ME && ROSTER.includes(ME);
+    if (!known) {
+      var ask = document.createElement("option");
+      ask.value = "";
+      ask.textContent = tr("mePickPrompt");
+      select.appendChild(ask);
+    }
     ROSTER.forEach(function (name) {
       var opt = document.createElement("option");
       opt.value = name;
       opt.textContent = name;
       select.appendChild(opt);
     });
-    var fallback = preferredName && ROSTER.includes(preferredName) ? preferredName : ROSTER[0];
-    select.value = current && ROSTER.includes(current) ? current : fallback;
+    select.value = current && ROSTER.includes(current) ? current : known ? ME : "";
     syncSelectTrigger(select);
   }
 
   function renderTaskForm() {
-    // The loaded task's own duty person, not "this calendar week" — same
-    // reasoning as renderTask's dutyPerson: on a Sunday evening the task
-    // that just opened is for Monday, next week's rotation.
-    var outDefault = currentTask ? personForWeek(new Date(currentTask.date_key + "T00:00:00")).name : thisWeek.name;
-    fillNameSelect(outNameSelect, outDefault);
-    fillNameSelect(backNameSelect, currentTask && currentTask.out_by);
+    fillNameSelect(outNameSelect);
+    fillNameSelect(backNameSelect);
   }
 
   // "Alex skipped today's bins — they were empty. [Undo skip]" — shown for a
@@ -1841,12 +1957,13 @@
       backRow.hidden = false;
       backPhoto.setHidden(false);
       backPhoto.forTask(task.date_key);
-      if (!meOnRoster) fillNameSelect(backNameSelect, task.out_by);
+      if (!meOnRoster) fillNameSelect(backNameSelect);
       claimStatus.textContent = fmt("outConfirmedBy", { name: task.out_by });
     }
   }
 
   function loadTask() {
+    if (!HOUSE_SLUG) return Promise.resolve();
     return apiFetch(api("/api/tasks/current"))
       .then(function (r) { if (!r.ok) throw new Error("bad status"); return r.json(); })
       .then(renderTask)
@@ -1940,6 +2057,7 @@
   }
   skipBtn.addEventListener("click", function () {
     if (!currentTask || currentTask.out_at) return;
+    if (!outNameSelect.value && !ME) { claimStatus.textContent = tr("mePickPrompt"); return; }
     if (!skipBtn.classList.contains("confirming")) {
       skipBtn.classList.add("confirming");
       skipBtn.textContent = tr("skipConfirm");
@@ -1966,6 +2084,7 @@
 
   outBtn.addEventListener("click", function () {
     if (!currentTask) return;
+    if (!outNameSelect.value) { claimStatus.textContent = tr("mePickPrompt"); return; }
     outBtn.disabled = true;
     claimStatus.textContent = tr("outLogging");
     var form = new FormData();
@@ -2000,6 +2119,7 @@
 
   backBtn.addEventListener("click", function () {
     if (!currentTask) return;
+    if (!backNameSelect.value) { claimStatus.textContent = tr("mePickPrompt"); return; }
     backBtn.disabled = true;
     claimStatus.textContent = tr("backLogging");
     var form = new FormData();
@@ -2031,8 +2151,10 @@
   });
 
   claimStatus.textContent = tr("taskLoading");
-  loadTaskHistory().then(loadTask); // history first — see the note in backBtn's handler
-  loadLeaderboard();
+  if (HOUSE_SLUG) {
+    loadTaskHistory().then(loadTask); // history first — see the note in backBtn's handler
+    loadLeaderboard();
+  }
 
   // ---- email notification subscriptions ----
   var subscribePickNote = document.getElementById("subscribePickNote");
@@ -3129,7 +3251,6 @@
     var buildForm = document.getElementById(ids.buildForm);
     var joinForm = document.getElementById(ids.joinForm);
     var buildName = document.getElementById(ids.buildName);
-    var buildCity = document.getElementById(ids.buildCity);
     var buildSubmitBtn = document.getElementById(ids.buildSubmit);
     var buildStatus = document.getElementById(ids.buildStatus);
     var joinInput = document.getElementById(ids.joinInput);
@@ -3172,20 +3293,7 @@
         copyBtn.textContent = tr("housesCopyLink");
         copyBtn.addEventListener("click", function (ev) {
           ev.stopPropagation();
-          var link = houseLink(h.slug);
-          var mark = function () {
-            copyBtn.textContent = tr("housesCopied");
-            copyBtn.classList.add("copied");
-            setTimeout(function () {
-              copyBtn.textContent = tr("housesCopyLink");
-              copyBtn.classList.remove("copied");
-            }, 1800);
-          };
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(link).then(mark).catch(function () { window.prompt(tr("housesCopyManual"), link); });
-          } else {
-            window.prompt(tr("housesCopyManual"), link);
-          }
+          copyHouseLink(h.slug, copyBtn, "housesCopyLink");
         });
         row.appendChild(copyBtn);
 
@@ -3226,7 +3334,7 @@
       fetch("/api/houses", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name: name, city: buildCity.value.trim(), language: currentLang })
+        body: JSON.stringify({ name: name, language: currentLang })
       })
         .then(function (r) {
           if (!r.ok) return r.json().then(function (e) { throw new Error(e.error || "failed"); });
@@ -3279,7 +3387,7 @@
   var housesWidget = initHousesWidget({
     list: "housesList", buildToggle: "buildHouseToggleBtn", joinToggle: "joinHouseToggleBtn",
     buildForm: "buildHouseForm", joinForm: "joinHouseForm", buildName: "buildHouseName",
-    buildCity: "buildHouseCity", buildSubmit: "buildHouseSubmitBtn", buildStatus: "buildHouseStatus",
+    buildSubmit: "buildHouseSubmitBtn", buildStatus: "buildHouseStatus",
     joinInput: "joinHouseInput", joinSubmit: "joinHouseSubmitBtn", joinStatus: "joinHouseStatus"
   });
   function renderHousesList() { housesWidget.render(); }
@@ -3348,7 +3456,7 @@
   var landingHousesWidget = initHousesWidget({
     list: "landingHousesList", buildToggle: "landingBuildToggleBtn", joinToggle: "landingJoinToggleBtn",
     buildForm: "landingBuildForm", joinForm: "landingJoinForm", buildName: "landingBuildName",
-    buildCity: "landingBuildCity", buildSubmit: "landingBuildSubmitBtn", buildStatus: "landingBuildStatus",
+    buildSubmit: "landingBuildSubmitBtn", buildStatus: "landingBuildStatus",
     joinInput: "landingJoinInput", joinSubmit: "landingJoinSubmitBtn", joinStatus: "landingJoinStatus"
   });
 
@@ -3437,9 +3545,11 @@
     loadAchievements();
     loadReactions();
     loadLeaderboard();
+    renderTaskForm();
     renderTask(currentTask);
     renderNotifyForm();
     loadMySubscription();
+    renderStart();
   }
 
   // ---- the emailed-code step for protected names ----
@@ -3483,8 +3593,7 @@
     AUTH.session = null;
   }
 
-  meSelect.addEventListener("change", function () {
-    var picked = meSelect.value;
+  function pickMe(picked) {
     if (picked && picked !== ME && isLockedName(picked)) {
       openAuthPanel(picked); // not "me" until the code is entered
       return;
@@ -3493,7 +3602,9 @@
     // A device is one person at a time: moving to another name ends the old session.
     if (picked !== AUTH.session) dropSession();
     commitMe(picked);
-  });
+    renderMeSelect();
+  }
+  meSelect.addEventListener("change", function () { pickMe(meSelect.value); });
 
   meAuthCancel.addEventListener("click", function () {
     closeAuthPanel();
@@ -3972,19 +4083,20 @@
         .catch(function () { return null; })
     ])
       .then(function (results) {
-        ROSTER = results[0] && results[0].length ? results[0] : ["Housemate"];
+        ROSTER = results[0] || [];
+        HOUSE_LOADED = !scheduleLoadFailed;
         SCHEDULE = results[1];
         enforceSession(results[2]);
         recomputeWeek();
-        if (scheduleLoadFailed) rosterMsg.textContent = "Couldn't load the collection calendar from the server.";
+        if (scheduleLoadFailed) rosterMsg.textContent = tr("tryAgain");
         applyLang();
         loadRosterFull();
         loadLocation();
       })
       .catch(function () {
-        ROSTER = ["Housemate"];
+        ROSTER = [];
         recomputeWeek();
-        rosterMsg.textContent = "Couldn't load the housemate list from the server.";
+        rosterMsg.textContent = tr("tryAgain");
         applyLang();
       });
   }
@@ -4016,8 +4128,15 @@
   // own remembered houses, if any).
   if (!HOUSE_SLUG) {
     var landingEl = document.getElementById("landingPage");
-    fillI18n(landingEl);
-    landingHousesWidget.render();
+    var drawLanding = function () {
+      var meta = window.LANGS.find(function (l) { return l.code === currentLang; }) || window.LANGS[0];
+      document.documentElement.setAttribute("dir", meta.dir);
+      document.documentElement.setAttribute("lang", meta.code);
+      fillI18n(landingEl);
+      landingHousesWidget.render();
+    };
+    setupLangSelect(document.getElementById("landingLangSelect"), drawLanding);
+    drawLanding();
     landingEl.hidden = false;
   } else {
     fetch("/api/houses/" + encodeURIComponent(HOUSE_SLUG))

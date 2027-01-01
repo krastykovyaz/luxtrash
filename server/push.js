@@ -94,10 +94,10 @@ async function sendToAll(db, payload) {
 // reads email in isn't possible here — a push has no per-recipient
 // rendering, it's one payload broadcast to every subscribed device — so
 // this uses the house's own default language.
-async function sendDailyReminderPush(db, roster, lang, url) {
+async function sendDailyReminderPush(db, roster, lang, url, codesOf = codesFor) {
   const today = new Date();
   const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
-  const codes = codesFor(tomorrow);
+  const codes = codesOf(tomorrow);
   if (!codes || codes === "HOLIDAY" || !roster.length) return { sent: 0, pruned: 0, errors: [] };
   const label = codes.split("").map((c) => binLabel(lang, c)).filter(Boolean).join(" + ");
   const person = personForWeek(tomorrow, roster);

@@ -204,6 +204,25 @@
   .roster-chip .avatar { width: 22px; height: 22px; font-size: 10px; border-width: 1px; }
   .roster-chip .chip-remove { background: none; border: none; color: var(--ink-faint); font-size: 13px; line-height: 1; cursor: pointer; padding: 0 0 0 2px; }
   .roster-chip .chip-remove:hover { color: var(--wrong); }
+  .start-card { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+  .start-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .start-title { font-size: 19px; font-weight: 600; }
+  .start-card[hidden], #homeHero[hidden], #thisWeekCard[hidden], #homeRosterBlock[hidden] { display: none !important; }
+  .setup-steps { display: flex; flex-direction: column; gap: 8px; }
+  .setup-step { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 10px 14px; text-align: start; font: inherit; font-size: 14.5px; color: var(--ink); background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+  .setup-step:hover, .who-name:hover { border-color: var(--accent); }
+  .setup-step:focus-visible, .who-name:focus-visible, .undo-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .setup-mark { flex: none; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; border: 1px solid var(--accent); color: var(--accent); font-size: 13px; font-weight: 600; }
+  .setup-step.done { color: var(--ink-faint); }
+  .setup-step.done .setup-mark { background: var(--accent); color: #1C1400; }
+  .who-names { display: flex; flex-wrap: wrap; gap: 8px; }
+  .who-name { min-height: 44px; padding: 9px 16px; font: inherit; font-size: 14.5px; color: var(--ink); background: var(--surface-2); border: 1px solid var(--line); border-radius: 22px; cursor: pointer; }
+  .invite-btn { width: 100%; margin-top: 4px; }
+  .rotation-row.asking { flex-wrap: wrap; gap: 10px; }
+  .remove-ask { flex: 1 1 100%; font-size: 13.5px; line-height: 1.45; }
+  .remove-buttons { display: flex; gap: 8px; width: 100%; }
+  .remove-buttons .stamp-btn { flex: 1; padding: 11px; }
+  .undo-btn { background: none; border: none; padding: 6px 8px; font: inherit; font-weight: 600; color: var(--accent); cursor: pointer; }
   .roster-add-row { display: flex; gap: 8px; align-items: center; }
   .roster-add-row .claim-select { flex: 1; min-width: 0; }
   .roster-add-row .stamp-btn { padding: 9px 16px; }
@@ -648,7 +667,7 @@
   /* Shows exactly 2 rows (row height 36px avatar + 20px padding = 56px,
      plus one 8px gap between them); the rest scroll instead of pushing
      the rest of the page down. */
-  .rotation-list { display: flex; flex-direction: column; gap: 8px; max-height: 120px; overflow-y: auto; overscroll-behavior: contain; }
+  .rotation-list { display: flex; flex-direction: column; gap: 8px; max-height: 200px; overflow-y: auto; overscroll-behavior: contain; }
   .rotation-row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 12px; }
   .rotation-row .avatar { width: 36px; height: 36px; background: var(--surface-2) !important; border: 1px solid var(--line); color: var(--ink); font-family: 'Work Sans', sans-serif; font-weight: 600; font-size: 13px; }
   .rotation-row.subscribed .avatar::after { content: ""; position: absolute; top: -2px; right: -2px; bottom: auto; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); border: 2px solid var(--surface); }
@@ -776,9 +795,10 @@
   .landing-card { width: 100%; max-width: 360px; padding: 28px 22px 24px; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
   .landing-logo { width: 60px; height: 60px; border-radius: 17px; background: var(--surface-2); border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; font-size: 28px; margin-bottom: 6px; }
   .landing-brand { font-family: 'Bebas Neue', sans-serif; font-size: 30px; letter-spacing: 0.04em; color: var(--accent); }
-  .landing-tagline { font-size: 12.5px; color: var(--ink-faint); margin-bottom: 18px; }
+  .landing-tagline { font-size: 14px; line-height: 1.5; color: var(--ink-soft); margin-bottom: 6px; }
+  .landing-card .lang-select { margin: 0 0 10px; }
   .landing-card .house-list { width: 100%; }
-  .landing-card .houses-actions { width: 100%; margin-top: 4px; }
+  .landing-card .houses-actions { width: 100%; margin-top: 4px; flex-direction: column; }
   .landing-card .house-form { width: 100%; margin-top: 4px; }
 
   /* ---- house-not-found full page ---- */
@@ -860,6 +880,19 @@
 
   <section data-view="home" id="homeDashboard">
     <div class="schedule-note" id="scheduleNoteHome" hidden></div>
+    <div class="poster start-card" id="setupCard" hidden>
+      <div class="start-head">
+        <div class="eyebrow" data-i18n="setupTitle"></div>
+        <button class="skip-btn" id="setupHide" type="button" data-i18n="setupHide"></button>
+      </div>
+      <div class="setup-steps" id="setupSteps"></div>
+    </div>
+    <div class="poster start-card" id="whoCard" hidden>
+      <div class="start-title" data-i18n="whoTitle"></div>
+      <div class="claim-status" data-i18n="whoNote"></div>
+      <div class="who-names" id="whoNames"></div>
+      <button class="skip-btn" id="whoSkip" type="button" data-i18n="whoSkip"></button>
+    </div>
     <button class="schedule-note" id="locationPrompt" type="button" data-i18n="locMissing" hidden></button>
     <div class="poster hero-card" id="homeHero">
       <div class="skip-notice" id="skipNotice" hidden>
@@ -920,7 +953,7 @@
       <button class="this-week-more" id="fullCalendarJumpBtn" type="button"><span data-i18n="seeFullCalendar"></span> &#9662;</button>
     </div>
 
-    <div>
+    <div id="homeRosterBlock">
       <div class="eyebrow" style="margin-bottom:10px;" data-i18n="houseRosterHeading"></div>
       <div class="roster-avatars" id="rosterStripHome"></div>
     </div>
@@ -1046,10 +1079,11 @@
     <div class="eyebrow" data-i18n="rotationHeading"></div>
     <div class="rotation-list" id="rosterStrip"></div>
     <div class="roster-add-row">
-      <input type="text" id="addNameInput" class="claim-select" maxlength="40" placeholder="Add a housemate…">
+      <input type="text" id="addNameInput" class="claim-select" maxlength="40" data-i18n-placeholder="addNamePlaceholder">
       <button class="stamp-btn ghost" id="addNameBtn" type="button">+</button>
     </div>
     <div class="copy-hint" id="rosterMsg"></div>
+    <button class="stamp-btn ghost invite-btn" id="inviteBtn" type="button" data-i18n="inviteBtn"></button>
     <div class="sub-legend" data-i18n="subscribedLegend"></div>
   </section>
 
@@ -1210,9 +1244,6 @@
       <div class="house-form" id="buildHouseForm" hidden>
         <div class="claim-row">
           <input type="text" id="buildHouseName" class="claim-select" maxlength="60" data-i18n-placeholder="buildHouseNamePlaceholder">
-        </div>
-        <div class="claim-row">
-          <input type="text" id="buildHouseCity" class="claim-select" maxlength="60" data-i18n-placeholder="buildHouseCityPlaceholder">
           <button class="stamp-btn" id="buildHouseSubmitBtn" type="button" data-i18n="buildHouseSubmitBtn"></button>
         </div>
         <div class="claim-status" id="buildHouseStatus"></div>
@@ -1251,6 +1282,7 @@
     <div class="landing-logo">🗑️</div>
     <div class="landing-brand">BIN DUTY</div>
     <div class="landing-tagline" data-i18n="landingTagline"></div>
+    <select class="lang-select" id="landingLangSelect"></select>
 
     <div class="house-list" id="landingHousesList"></div>
 
@@ -1262,9 +1294,6 @@
     <div class="house-form" id="landingBuildForm" hidden>
       <div class="claim-row">
         <input type="text" id="landingBuildName" class="claim-select" maxlength="60" data-i18n-placeholder="buildHouseNamePlaceholder">
-      </div>
-      <div class="claim-row">
-        <input type="text" id="landingBuildCity" class="claim-select" maxlength="60" data-i18n-placeholder="buildHouseCityPlaceholder">
         <button class="stamp-btn" id="landingBuildSubmitBtn" type="button" data-i18n="buildHouseSubmitBtn"></button>
       </div>
       <div class="claim-status" id="landingBuildStatus"></div>

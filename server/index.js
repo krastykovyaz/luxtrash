@@ -19,16 +19,18 @@ const cron = require("node-cron");
 const { getDb, DEFAULT_SLUG, destroyHouseDb, taskPhotoDir } = require("./db");
 const houses = require("./houses");
 const { checkPhoto } = require("./gemini");
-const { sendDailyReminders, sendOutFollowUp, sendWeekAheadNotices, sendCheckResult, sendConfirmationEmail, sendLoginCodeEmail } = require("./mailer");
+const { sendCheckResult, sendConfirmationEmail, sendLoginCodeEmail } = require("./mailer");
 const auth = require("./auth");
 const places = require("./places");
+const turns = require("./turns");
+const reminders = require("./reminders");
 const citysync = require("./citysync");
 citysync.restore();
 const secret = require("./secret");
 const push = require("./push");
 const chat = require("./chat");
 const { LANGS, t } = require("./i18n");
-const { getCurrentTask, incrementOutReminderCount, confirmOut, confirmBack, skipTask, unskipTask, isSkipped, dateKeyOf } = require("./tasks");
+const { getCurrentTask, confirmOut, confirmBack, skipTask, unskipTask, dateKeyOf } = require("./tasks");
 const { SCHEDULE, DEFAULT_FLAT_SCHEDULE } = require("./rotation");
 const coins = require("./coins");
 
@@ -51,17 +53,15 @@ const VALID_LANGS = new Set(LANGS.map((l) => l.code));
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const UNSAFE_NAME_CHARS = /[<>&"'`\x00-\x1F]/;
 
+// In turn order (see turns.js), which is also how the app lists people.
 function currentRoster(db) {
-  // Alphabetical (case-insensitive), not insertion order — so "one
-  // house-mate a week, alphabetically" (what the UI actually says) stays
-  // true no matter when someone was added to or removed from the roster.
-  return db.prepare("SELECT name FROM roster ORDER BY name COLLATE NOCASE ASC").all().map((r) => r.name);
+  return turns.order(db);
 }
 
 // Same order, with occupation — a separate route/shape from GET /api/roster
 // so nothing that already expects a plain array of names breaks.
 function currentRosterFull(db) {
-  return db.prepare("SELECT name, occupation, created_at FROM roster ORDER BY name COLLATE NOCASE ASC").all();
+  return db.prepare("SELECT name, occupation, created_at FROM roster ORDER BY position ASC, name COLLATE NOCASE ASC").all();
 }
 
 // A custom house's schedule lives in its own `schedule` table (starts
@@ -196,7 +196,7 @@ app.use("/api", apiLimiter);
 app.post("/api/houses", buildLimiter, createHouseLimiter, (req, res) => {
   const body = req.body || {};
   try {
-    const { house, ownerToken } = houses.createHouse({ name: body.name, city: body.city, language: VALID_LANGS.has(body.language) ? body.language : "en" });
+    const { house, ownerToken } = houses.createHouse({ name: body.name, language: VALID_LANGS.has(body.language) ? body.language : "en" });
     // ownerToken is the builder's proof of ownership — returned only here,
     // once; the browser keeps it, and it's what DELETE below checks.
     res.status(201).json({ slug: house.slug, name: house.name, city: house.city, language: house.language, ownerToken });
@@ -383,33 +383,22 @@ app.get("/api/location", (req, res) => {
 
 app.get("/api/location/search", writeLimiter, wrapAsync(async (req, res) => {
   if (req.house.slug === DEFAULT_SLUG) return res.status(403).json({ error: "This house already has its calendar." });
-  try {
-    await places.refresh();
-  } catch (err) {
-    console.error("Calendar download failed:", err.message);
-    return res.status(503).json({ error: "The calendar source isn't answering — try again later." });
-  }
+  if (!(await places.ready())) return res.status(503).json({ error: "The calendar source isn't answering — try again later." });
   const q = typeof req.query.q === "string" ? req.query.q.slice(0, 2000) : "";
-  res.json({ matches: places.search(await places.expandMapLink(q)) });
+  res.json(places.search(await places.expandMapLink(q)));
 }));
 
 app.put("/api/location", writeLimiter, wrapAsync(async (req, res) => {
   if (req.house.slug === DEFAULT_SLUG) return res.status(403).json({ error: "This house already has its calendar." });
   const body = req.body || {};
-  const place = {};
+  const place = { zone: Number.isInteger(body.zone) ? body.zone : null };
   for (const k of ["commune", "localite", "street"]) {
-    if (typeof body[k] !== "string" || !body[k] || body[k].length > 120) return res.status(400).json({ error: "Pick a street from the list." });
+    if (typeof body[k] !== "string" || (!body[k] && k !== "localite") || body[k].length > 160) return res.status(400).json({ error: "Pick a street from the list." });
     place[k] = body[k];
   }
-  try {
-    await places.refresh();
-  } catch (err) {
-    return res.status(503).json({ error: "The calendar source isn't answering — try again later." });
-  }
-  const today = new Date();
-  const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  if (!(await places.ready())) return res.status(503).json({ error: "The calendar source isn't answering — try again later." });
   // A new address replaces today's and later dates of the old one.
-  if (!places.applySchedule(req.house.db, place, todayKey)) return res.status(404).json({ error: "No collection dates for that street." });
+  if (!(await places.applySchedule(req.house.db, place, dateKeyOf(new Date())))) return res.status(404).json({ error: "No collection dates for that street." });
   res.json({ location: places.getLocation(req.house.db) });
 }));
 
@@ -455,10 +444,12 @@ app.post("/api/roster", writeLimiter, (req, res) => {
   if (roster.some((n) => n.toLowerCase() === name.toLowerCase())) {
     return res.status(409).json({ error: "That name is already on the roster." });
   }
-  const nextPos = req.house.db.prepare("SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM roster").get().pos;
-  req.house.db.prepare("INSERT INTO roster (name, position, created_at) VALUES (?, ?, ?)").run(name, nextPos, new Date().toISOString());
+  turns.add(req.house.db, name);
   res.status(201).json(currentRoster(req.house.db));
 });
+
+const UNDO_MS = 10 * 60 * 1000;
+const removedPeople = new Map(); // undo token -> what was removed
 
 app.delete("/api/roster/:name", writeLimiter, (req, res) => {
   const name = req.params.name;
@@ -470,10 +461,25 @@ app.delete("/api/roster/:name", writeLimiter, (req, res) => {
   if (roster.includes(name) && !canActAs(req, name) && !isHouseOwner(req)) {
     return res.status(401).json({ error: name + " is protected — only they (signed in) or the house's builder can remove them.", code: "AUTH_REQUIRED" });
   }
-  req.house.db.prepare("DELETE FROM roster WHERE name = ?").run(name);
-  // Their email reminders and sign-ins go with them.
-  req.house.db.prepare("DELETE FROM accounts WHERE name = ?").run(name);
-  auth.revokeName(req.house.db, name);
+  if (roster.includes(name)) {
+    // Kept for a few minutes so a wrong tap can be undone — only by whoever
+    // removed them (the token goes back to that device alone).
+    const undo = crypto.randomBytes(18).toString("base64url");
+    for (const [k, v] of removedPeople) if (Date.now() - v.at > UNDO_MS) removedPeople.delete(k);
+    removedPeople.set(undo, { at: Date.now(), slug: req.house.slug, snapshot: turns.remove(req.house.db, name) });
+    res.set("x-undo-token", undo);
+  }
+  res.json(currentRoster(req.house.db));
+});
+
+app.post("/api/roster/undo", writeLimiter, (req, res) => {
+  const token = String((req.body || {}).token || "");
+  const entry = removedPeople.get(token);
+  if (!entry || entry.slug !== req.house.slug || Date.now() - entry.at > UNDO_MS) {
+    return res.status(410).json({ error: "It's too late to undo that." });
+  }
+  removedPeople.delete(token);
+  turns.restore(req.house.db, entry.snapshot);
   res.json(currentRoster(req.house.db));
 });
 
@@ -835,23 +841,36 @@ app.post("/api/subscribe", mailLimiter, wrapAsync(async (req, res) => {
   }
 }));
 
+// What the links in emails open: one sentence in the reader's language, in the
+// app's look, and the way back to their house.
+function messagePage(res, status, lang, houseSlug, lines) {
+  res.status(status).set("X-Robots-Tag", "noindex").type("html").send(`<!doctype html><html lang="${lang}"${lang === "ar" || lang === "ur" ? ' dir="rtl"' : ""}><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Bin Duty</title><link rel="icon" href="/favicon.ico">
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#15120C;color:#ECE4CE;font:16px/1.5 system-ui,sans-serif}
+main{max-width:360px;margin:16px;padding:28px 24px;background:#1E1911;border:1px solid #443A26;border-radius:14px;text-align:center}
+h1{margin:0 0 12px;color:#E7B62B;font-size:22px;letter-spacing:.05em}p{margin:0 0 12px}a{display:inline-block;margin-top:8px;padding:11px 20px;border-radius:6px;background:#E7B62B;color:#1C1400;font-weight:600;text-decoration:none}</style></head>
+<body><main><h1>BIN DUTY</h1>${lines.map((l) => `<p>${escapeHtmlAttr(l)}</p>`).join("")}<a href="/?h=${encodeURIComponent(houseSlug)}">${escapeHtmlAttr(t(lang, "confirmOpen"))}</a></main></body></html>`);
+}
+
 app.get("/api/subscribe/confirm/:token", (req, res) => {
-  const row = req.house.db.prepare("SELECT email, name FROM accounts WHERE confirm_token = ?").get(req.params.token);
+  const row = req.house.db.prepare("SELECT email, name, language FROM accounts WHERE confirm_token = ?").get(req.params.token);
   if (!row) {
-    return res.status(404).send("<p>That confirmation link is invalid or already used. Close this tab and subscribe again from Bin Duty.</p>");
+    const lang = VALID_LANGS.has(req.house.language) ? req.house.language : "en";
+    return messagePage(res, 404, lang, req.house.publicSlug, [t(lang, "confirmInvalid")]);
   }
   req.house.db.prepare("UPDATE accounts SET confirmed = 1, confirm_token = NULL WHERE email = ?").run(row.email);
+  const lang = VALID_LANGS.has(row.language) ? row.language : "en";
+  const lines = [t(lang, "confirmDone")];
   // One-time signup bonus — guarded so re-subscribing under a new email
   // later doesn't pay out twice for the same person.
-  let bonusLine = "";
   if (currentRoster(req.house.db).includes(row.name)) {
     const already = req.house.db.prepare("SELECT 1 FROM coin_ledger WHERE name = ? AND reason = 'subscribe' LIMIT 1").get(row.name);
     if (!already) {
       coins.afterSubscribe(req.house.db, row.name);
-      bonusLine = " You've also earned +10 Scrap coins for subscribing.";
+      lines.push(t(lang, "confirmBonus"));
     }
   }
-  res.send(`<p>Confirmed — you'll get an email the evening before bin duty, plus a heads-up on who's up next week.${bonusLine} You can close this tab.</p>`);
+  messagePage(res, 200, lang, req.house.publicSlug, lines);
 });
 
 // The "You" screen's view of one person's own subscription. The address is
@@ -1186,15 +1205,17 @@ app.use((err, req, res, next) => {
 // Only nginx talks to this process, so it listens on this machine alone —
 // reachable from outside it would bypass HTTPS and, by faking the forwarded
 // address, every rate limit. A container sets HOST=0.0.0.0.
-// Houses with an address get the newly published dates every night. The file
-// only covers three months ahead, so this is what keeps their calendar going.
+// Every night: fetch the newest street lists and dates (also when no house has
+// an address yet, so a saved copy is there if a source is down tomorrow), then
+// bring each house with an address up to date.
 async function refreshHouseCalendars() {
   try {
+    await places.refresh(true);
     const withAddress = houses.listHouses().map((h) => getDb(h.slug)).filter((db) => places.getLocation(db));
-    if (!withAddress.length) return;
-    await places.refresh();
     let updated = 0;
-    withAddress.forEach((db) => { if (places.applySchedule(db, places.getLocation(db))) updated++; });
+    for (const db of withAddress) {
+      try { if (await places.applySchedule(db, places.getLocation(db))) updated++; } catch (err) { console.error("One house's calendar wasn't updated:", err.message); }
+    }
     console.log(`Calendar refresh: ${updated} of ${withAddress.length} house(s) with an address updated.`);
   } catch (err) {
     console.error("Calendar refresh threw:", err.message);
@@ -1228,113 +1249,31 @@ app.listen(PORT, HOST, () => {
   }
 });
 
-// Checked every day at 18:00 Luxembourg time — "6pm the day before" — same
-// window rule the in-app task card already uses. Most days there's nothing
-// due tomorrow, so most runs send zero mail; that's expected, not a bug.
-// Validated at startup: an invalid cron expression must not crash the whole
-// server, and a typo in .env must not silently disable the reminder either.
-//
-// Scoped to the original house only — a custom house's members can still
-// subscribe and get a one-off confirmation/scan-result email (both routes
-// above are per-house), but this scheduled digest doesn't yet iterate every
-// house. Worth building once there's more than a couple of custom houses.
-const DEFAULT_NOTIFY_CRON = "0 18 * * *";
-const NOTIFY_CRON = process.env.NOTIFY_CRON || DEFAULT_NOTIFY_CRON;
-if (!cron.validate(NOTIFY_CRON)) {
-  console.error(`NOTIFY_CRON "${NOTIFY_CRON}" is not a valid cron expression — falling back to "${DEFAULT_NOTIFY_CRON}".`);
-}
-cron.schedule(cron.validate(NOTIFY_CRON) ? NOTIFY_CRON : DEFAULT_NOTIFY_CRON, async () => {
-  try {
-    // The calendar is a fixed list of dates; shout in the log well before it runs out.
-    const lastDate = Object.keys(DEFAULT_FLAT_SCHEDULE).sort().pop();
-    if (lastDate) {
-      const [ly, lm, ld] = lastDate.split("-").map(Number);
-      const left = Math.round((new Date(ly, lm - 1, ld) - new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate())) / 86400000);
-      if (left <= 30) console.warn(`WARNING: the collection calendar ${left < 0 ? "ran out" : "ends"} on ${lastDate} (${left} days) — add the new dates in server/rotation.js, or there will be no tasks or reminders.`);
-    }
-    // Skipped because the bins were empty: no reminder about it, by mail or push.
-    const now = new Date();
-    if (isSkipped(defaultDb, dateKeyOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)))) {
-      console.log("Reminder check: tomorrow's collection was skipped (bins empty), no mail or push sent.");
-      return;
-    }
-    const result = await sendDailyReminders(defaultDb, currentRoster(defaultDb), originalHouse.slug);
-    if (!result.dueTomorrow) {
-      console.log("Reminder check: nothing due tomorrow, no mail sent.");
-      return;
-    }
-    console.log(`Reminder run: sent ${result.sent}, skipped ${result.skipped}` +
-      (result.errors.length ? `, ${result.errors.length} error(s): ${JSON.stringify(result.errors)}` : ""));
-    const pushResult = await push.sendDailyReminderPush(defaultDb, currentRoster(defaultDb), originalHouse.language, `/?h=${originalHouse.slug}`);
-    console.log(`Reminder push: sent ${pushResult.sent}, pruned ${pushResult.pruned}` +
-      (pushResult.errors.length ? `, ${pushResult.errors.length} error(s): ${JSON.stringify(pushResult.errors)}` : ""));
-  } catch (err) {
-    // An error here must never take the whole process down with it — it's
-    // a background job, not a request handler.
-    console.error("Reminder run threw:", err.message);
-  }
-});
-
-// "Still not out" follow-up: if nobody's confirmed the bins out a few hours
-// after the evening reminder, nudge again — up to twice, 3 hours apart
-// (21:00 and 00:00, following the fixed 18:00 opening time every task
-// already uses). Stops the moment someone confirms out, photo or not; the
-// nudge itself is about getting the bins out, the photo bonus is just the
-// extra incentive worth repeating. Same original-house-only scope as the
-// reminder cron above.
-// getCurrentTask counts a task as current from midnight of the day before,
-// but the first reminder only goes out at 18:00 that day — a follow-up
-// before then would be "still not out" for a task nobody's been told about.
-function outFollowUpEarliest(dateKey) {
-  const [y, m, d] = dateKey.split("-").map(Number);
-  return new Date(y, m - 1, d - 1, 18, 0, 0);
+// --- Scheduled reminders, for every house (see reminders.js) ---
+function housesToRemind() {
+  const list = [{ slug: originalHouse.slug, db: defaultDb, language: originalHouse.language, schedule: DEFAULT_FLAT_SCHEDULE }];
+  houses.listHouses().forEach((h) => {
+    const db = getDb(h.slug);
+    list.push({ slug: h.slug, db, language: VALID_LANGS.has(h.language) ? h.language : "en", schedule: flatScheduleFor({ slug: h.slug, db }) });
+  });
+  return list;
 }
 
-async function runOutFollowUp() {
-  try {
-    const now = new Date();
-    const task = getCurrentTask(defaultDb, now, DEFAULT_FLAT_SCHEDULE);
-    if (!task || task.out_at || task.out_reminder_count >= 2) return;
-    if (now < outFollowUpEarliest(task.date_key)) return;
-    const result = await sendOutFollowUp(defaultDb, currentRoster(defaultDb), originalHouse.slug, task);
-    incrementOutReminderCount(defaultDb, task.date_key, task.codes);
-    console.log(`Out-reminder follow-up: sent ${result.sent}, skipped ${result.skipped}` +
-      (result.errors.length ? `, ${result.errors.length} error(s): ${JSON.stringify(result.errors)}` : ""));
-    const pushResult = await push.sendOutFollowUpPush(defaultDb, task, originalHouse.language, `/?h=${originalHouse.slug}`);
-    console.log(`Out-reminder push: sent ${pushResult.sent}, pruned ${pushResult.pruned}` +
-      (pushResult.errors.length ? `, ${pushResult.errors.length} error(s): ${JSON.stringify(pushResult.errors)}` : ""));
-  } catch (err) {
-    console.error("Out-reminder follow-up threw:", err.message);
-  }
+// Times can be changed in .env. An invalid one must neither crash the server
+// nor silently switch a reminder off, so it falls back to the default.
+function scheduleAt(setting, fallback, run) {
+  const ok = !setting || cron.validate(setting);
+  if (!ok) console.error(`"${setting}" is not a valid cron expression — using "${fallback}".`);
+  cron.schedule(setting && ok ? setting : fallback, () => run(housesToRemind()).catch((err) => console.error("Reminder run threw:", err.message)));
 }
-const DEFAULT_OUT_REMINDER_CRONS = ["0 21 * * *", "0 0 * * *"];
-const OUT_REMINDER_CRONS = (process.env.OUT_REMINDER_CRONS || DEFAULT_OUT_REMINDER_CRONS.join(","))
-  .split(",").map((s) => s.trim()).filter(Boolean);
-OUT_REMINDER_CRONS.forEach((expr, i) => {
-  if (!cron.validate(expr)) {
-    console.error(`OUT_REMINDER_CRONS entry "${expr}" is not a valid cron expression — falling back to "${DEFAULT_OUT_REMINDER_CRONS[i] || DEFAULT_OUT_REMINDER_CRONS[0]}".`);
-  }
-  cron.schedule(cron.validate(expr) ? expr : (DEFAULT_OUT_REMINDER_CRONS[i] || DEFAULT_OUT_REMINDER_CRONS[0]), runOutFollowUp);
-});
 
-// End-of-week heads-up — who's on duty starting tomorrow, sent to
-// everyone (not just that person) so the whole house finds out in advance
-// instead of mid-week. Sunday 18:00 by default, independently configurable
-// from NOTIFY_CRON since it's a different kind of message on its own cadence.
-const DEFAULT_WEEK_AHEAD_CRON = "0 18 * * 0";
-const WEEK_AHEAD_CRON = process.env.WEEK_AHEAD_CRON || DEFAULT_WEEK_AHEAD_CRON;
-if (!cron.validate(WEEK_AHEAD_CRON)) {
-  console.error(`WEEK_AHEAD_CRON "${WEEK_AHEAD_CRON}" is not a valid cron expression — falling back to "${DEFAULT_WEEK_AHEAD_CRON}".`);
-}
-cron.schedule(cron.validate(WEEK_AHEAD_CRON) ? WEEK_AHEAD_CRON : DEFAULT_WEEK_AHEAD_CRON, async () => {
-  try {
-    const result = await sendWeekAheadNotices(defaultDb, currentRoster(defaultDb), originalHouse.slug);
-    console.log(`Week-ahead notice run: sent ${result.sent}, skipped ${result.skipped}` +
-      (result.errors.length ? `, ${result.errors.length} error(s): ${JSON.stringify(result.errors)}` : ""));
-    const pushResult = await push.sendWeekAheadPush(defaultDb, currentRoster(defaultDb), originalHouse.language, `/?h=${originalHouse.slug}`);
-    console.log(`Week-ahead push: sent ${pushResult.sent}, pruned ${pushResult.pruned}` +
-      (pushResult.errors.length ? `, ${pushResult.errors.length} error(s): ${JSON.stringify(pushResult.errors)}` : ""));
-  } catch (err) {
-    console.error("Week-ahead notice run threw:", err.message);
-  }
+scheduleAt(process.env.NOTIFY_CRON, "0 18 * * *", (list) => {
+  // The original house's calendar is a fixed list of dates; say so well before it runs out.
+  const last = Object.keys(DEFAULT_FLAT_SCHEDULE).sort().pop();
+  const left = last ? Math.round((new Date(last + "T00:00:00") - new Date()) / 86400000) : 999;
+  if (left <= 30) console.warn(`WARNING: the original house's collection calendar ends on ${last} (${left} days) and the city's site has no later dates yet.`);
+  return reminders.runDaily(list);
 });
+(process.env.OUT_REMINDER_CRONS || "0 21 * * *,0 0 * * *").split(",").map((e) => e.trim()).filter(Boolean)
+  .forEach((expr, i) => scheduleAt(expr, i ? "0 0 * * *" : "0 21 * * *", (list) => reminders.runOutFollowUp(list)));
+scheduleAt(process.env.WEEK_AHEAD_CRON, "0 18 * * 0", (list) => reminders.runWeekAhead(list));

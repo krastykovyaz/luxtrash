@@ -238,6 +238,19 @@ function ensureSchema(db, opts) {
     )
   `);
 
+  // Turns used to follow the alphabet; they now follow `position`. Number the
+  // people alphabetically once, so nobody's turn moves with the switch.
+  if (db.pragma("user_version", { simple: true }) < 1) {
+    db.transaction(function () {
+      db.prepare("SELECT name FROM roster ORDER BY name COLLATE NOCASE ASC").all().forEach(function (r, i) {
+        db.prepare("UPDATE roster SET position = ? WHERE name = ?").run(i, r.name);
+      });
+      db.pragma("user_version = 1");
+    })();
+  }
+  var locationCols = db.prepare("PRAGMA table_info(location)").all().map(function (c) { return c.name; });
+  if (locationCols.indexOf("zone") === -1) db.exec("ALTER TABLE location ADD COLUMN zone INTEGER");
+
   require("./auth").ensureTables(db);
 }
 
